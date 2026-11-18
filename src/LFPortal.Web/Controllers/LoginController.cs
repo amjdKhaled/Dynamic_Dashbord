@@ -149,8 +149,23 @@ public sealed class LoginController : Controller
         var local = IsLocalUrl(returnUrl) ? returnUrl : null;
 
         RememberedLfdsAccount? remembered = null;
-        if (other) ForgetRememberedLfds();
-        else if (SsoIsOn()) remembered = ReadRememberedLfds();
+        var canResume = false;
+        if (other)
+        {
+            ForgetRememberedLfds();
+            await EndKeptSessionAsync();
+        }
+        else if (SsoIsOn())
+        {
+            remembered = ReadRememberedLfds();
+            canResume = remembered is not null && await KeptSessionAsync(remembered, cancellationToken) is not null;
+            // A kept session whose time is up: say so, and the card asks for the password.
+            if (!canResume && HttpContext.Session.GetString(SessionKeyKeptUser) is not null)
+            {
+                await EndKeptSessionAsync();
+                sessionExpired = "true";
+            }
+        }
 
         return View("Index", new LoginViewModel
         {
@@ -161,12 +176,56 @@ public sealed class LoginController : Controller
             SubmittedRepository  = Pick(repositories, _options.CurrentValue.RepositoryId) ??
                                    repositories.FirstOrDefault() ?? repo.RepositoryId,
             SelectedAccountType  = LoginAccountType.Repository,
-            ErrorMessage         = sessionExpired == "true"
+            // An open (kept) session needs no "session ended" notice.
+            ErrorMessage         = sessionExpired == "true" && !canResume
                 ? "انتهت الجلسة. سجّل الدخول للعودة إلى الصفحة التي كنت تعرضها." : null,
             ReturnUrl            = local,
-            RememberedName       = remembered?.Name,
+            RememberedName      = remembered?.Name,
             RememberedRepository = remembered?.Repository,
+            CanResume            = canResume,
         });
+    }
+
+    // ------------------------------------------------------------------ //
+    // POST /Login/Resume                                                   //
+    // ------------------------------------------------------------------ //
+
+    /// <summary>
+    /// «تسجيل الدخول» on the «مرحبًا بعودتك» card while the remembered account's Laserfiche
+    /// session is still open (signed out of the dashboard only): signs it back in with that
+    /// session, no password. Once the session has ended the card asks for the password.
+    /// </summary>
+    [HttpPost("/Login/Resume")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Resume(string? returnUrl, CancellationToken cancellationToken)
+    {
+        var remembered = SsoIsOn() ? ReadRememberedLfds() : null;
+        var kept = remembered is null ? null : await KeptSessionAsync(remembered, cancellationToken);
+        if (kept is null)
+        {
+            await EndKeptSessionAsync();
+            return RedirectToAction(nameof(Password), new
+            {
+                returnUrl = IsLocalUrl(returnUrl) ? returnUrl : null,
+                sessionExpired = "true",
+            });
+        }
+
+        var (user, repoId) = kept.Value;
+        HttpContext.Session.Remove(SessionKeyKeptUser);
+        HttpContext.Session.Remove(SessionKeyKeptRepository);
+        HttpContext.Session.SetString(RepositorySessionMiddleware.SessionKeyRepositoryId, repoId);
+        HttpContext.Session.SetString(SessionAuthGuardMiddleware.SessionKeyAuthenticatedRepoId, repoId);
+        HttpContext.Session.Remove(RepositorySessionMiddleware.SessionKeySource);
+        await EstablishDashboardIdentityAsync(user, repoId,
+            DashboardAuthenticationDefaults.PasswordAuthenticationMethod);
+        RememberPasswordPage();
+
+        _logger.LogInformation("Login: {User} resumed the open session for repository {RepoId}.", user, repoId);
+        return IsLocalUrl(returnUrl)
+            ? LocalRedirect(returnUrl!)
+            : RedirectToAction("Index",
+                IsDynamicDashboardIisInstance() ? "DynamicDashboard" : "Dashboard");
     }
 
     // ------------------------------------------------------------------ //
@@ -340,6 +399,8 @@ public sealed class LoginController : Controller
             // A plain browser session from now on (not a Web Client one), and remember that this
             // browser uses the password page, so sign-out and an expired session come back here.
             HttpContext.Session.Remove(RepositorySessionMiddleware.SessionKeySource);
+            HttpContext.Session.Remove(SessionKeyKeptUser);
+            HttpContext.Session.Remove(SessionKeyKeptRepository);
             RememberPasswordPage();
             // An LFDS account is remembered for «مرحبًا بعودتك»; any other sign-in forgets it.
             var lfdsName = PortalAccountName.FromSignIn(loginUsername);
@@ -907,7 +968,17 @@ public sealed class LoginController : Controller
         var signedInWithPassword =
             User?.FindFirstValue(ClaimTypes.AuthenticationMethod) ==
                 DashboardAuthenticationDefaults.PasswordAuthenticationMethod;
-        await _authService.InvalidateCurrentSessionTokensAsync();
+        // The remembered LFDS account of the «مرحبًا بعودتك» card leaves its Laserfiche session
+        // open: until that token ends, the card signs it back in without the password.
+        var signedInAs = User?.Identity?.Name;
+        var remembered = ReadRememberedLfds();
+        var keepSession = signedInWithPassword && SsoIsOn() && remembered is not null &&
+            signedInAs is not null &&
+            signedInAs.EndsWith("@LFDS", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(PortalAccountName.FromSignIn(signedInAs), remembered.Name, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(repositoryId, remembered.Repository, StringComparison.OrdinalIgnoreCase);
+        if (!keepSession)
+            await _authService.InvalidateCurrentSessionTokensAsync();
 
         await HttpContext.SignOutAsync(DashboardAuthenticationDefaults.Scheme);
         _oAuthTransactionCookie.Delete(HttpContext);
@@ -918,8 +989,16 @@ public sealed class LoginController : Controller
         HttpContext.Session.Remove(SessionKeyOAuthPendingState);
         await _sessionCredentialStore.ClearAsync(cancellationToken);
         HttpContext.Session.Clear();
+        if (keepSession)
+        {
+            // Same ASP.NET session, same token scope: only these two markers remain.
+            HttpContext.Session.SetString(SessionKeyKeptUser, signedInAs!);
+            HttpContext.Session.SetString(SessionKeyKeptRepository, repositoryId!);
+        }
 
-        _logger.LogInformation("Login: session authentication cleared (Change Account).");
+        _logger.LogInformation(keepSession
+            ? "Login: signed out; the remembered account's Laserfiche session stays open until it ends."
+            : "Login: session authentication cleared (Change Account).");
 
         var options = _options.CurrentValue;
         // Someone who signed in on the password page signs in there again, never through LFDS.
@@ -1041,6 +1120,37 @@ public sealed class LoginController : Controller
     internal const string RememberedLfdsCookie = ".Dashboard.LfdsAccount";
 
     internal sealed record RememberedLfdsAccount(string Repository, string Name);
+
+    /// <summary>Who signed out of the dashboard but kept the Laserfiche session (name@LFDS, repository).</summary>
+    internal const string SessionKeyKeptUser = "KeptLfdsUser";
+    internal const string SessionKeyKeptRepository = "KeptLfdsRepository";
+
+    /// <summary>
+    /// The kept session of the remembered account, while its token is still cached; null when
+    /// there is none, it belongs to another account, or it has ended.
+    /// </summary>
+    private async Task<(string User, string Repository)?> KeptSessionAsync(
+        RememberedLfdsAccount remembered, CancellationToken cancellationToken)
+    {
+        var user = HttpContext.Session.GetString(SessionKeyKeptUser);
+        var repoId = HttpContext.Session.GetString(SessionKeyKeptRepository);
+        if (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(repoId) ||
+            !string.Equals(PortalAccountName.FromSignIn(user), remembered.Name, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(repoId, remembered.Repository, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var repo = await _repositoryContext.GetActiveRepositoryAsync(cancellationToken);
+        var target = repo with { Key = repoId, RepositoryId = repoId, DisplayName = repoId };
+        return await _authService.HasCachedTokenAsync(target) ? (user, repoId) : null;
+    }
+
+    /// <summary>Ends a kept session for good (another account, or it has ended).</summary>
+    private async Task EndKeptSessionAsync()
+    {
+        if (HttpContext.Session.GetString(SessionKeyKeptUser) is null) return;
+        await _authService.InvalidateCurrentSessionTokensAsync();
+        HttpContext.Session.Remove(SessionKeyKeptUser);
+        HttpContext.Session.Remove(SessionKeyKeptRepository);
+    }
 
     private bool SsoIsOn()
     {
@@ -1379,6 +1489,9 @@ public sealed class LoginViewModel
     public string? RememberedName { get; init; }
 
     public string? RememberedRepository { get; init; }
+
+    /// <summary>The remembered account's Laserfiche session is still open: no password needed.</summary>
+    public bool CanResume { get; init; }
 }
 
 /// <summary>Binds the login form POST payload.</summary>

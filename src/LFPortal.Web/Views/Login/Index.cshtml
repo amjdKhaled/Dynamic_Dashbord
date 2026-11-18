@@ -237,12 +237,23 @@
                     </div>
                 }
                 <h2>مرحبًا بعودتك</h2>
-                <p class="back__sub">اكتب كلمة المرور للمتابعة.</p>
+                <p class="back__sub">@(Model.CanResume ? "اضغط «تسجيل الدخول» للمتابعة." : "اكتب كلمة المرور للمتابعة.")</p>
                 <div class="back__avatar" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="8" r="4.2" /><path d="M3.5 21a8.5 8.5 0 0 1 17 0z" /></svg>
                 </div>
                 <div class="back__name"><bdi>@Model.RememberedName</bdi></div>
                 <div class="back__tag">حساب LFDS · <bdi>@Model.RememberedRepository</bdi></div>
+                @if (Model.CanResume)
+                {
+                    @* The account's Laserfiche session is still open: back in without the password. *@
+                    <form id="login-form" method="post" action="/Login/Resume" novalidate>
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+                        <button id="signin-button" type="submit" class="btn-signin">تسجيل الدخول</button>
+                    </form>
+                }
+                else
+                {
                 <form id="login-form" method="post" asp-controller="Login" asp-action="Index" novalidate>
                     @Html.AntiForgeryToken()
                     <input type="hidden" name="ReturnUrl" value="@Model.ReturnUrl" />
@@ -257,6 +268,7 @@
                     </div>
                     <button id="signin-button" type="submit" class="btn-signin">تسجيل الدخول</button>
                 </form>
+                }
                 <a class="back__other" href="@Url.Action("Password", "Login", new { other = true, returnUrl = Model.ReturnUrl })">الدخول بحساب آخر</a>
             </div>
         }

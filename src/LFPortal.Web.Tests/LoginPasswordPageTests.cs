@@ -157,6 +157,128 @@ public sealed partial class LoginControllerSsoDormantTests
         Assert.Equal("اسم المستخدم أو كلمة المرور غير صحيحة.", model.ErrorMessage);
     }
 
+    // ── Signing out keeps the remembered account's Laserfiche session ─────────
+
+    private static void SignedInWithPassword(LoginController ctrl, string name = "AMIR@LFDS", string repo = "Demo")
+    {
+        ctrl.HttpContext.Session.SetString("ActiveRepositoryId", repo);
+        ctrl.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.Name, name),
+            new Claim(ClaimTypes.AuthenticationMethod, DashboardAuthenticationDefaults.PasswordAuthenticationMethod),
+        ], DashboardAuthenticationDefaults.Scheme));
+    }
+
+    [Fact]
+    public async Task SignOut_TheRememberedAccount_KeepsItsLaserficheSession()
+    {
+        var (ctrl, auth) = PasswordPage();
+        SignedInWithPassword(ctrl);
+        ctrl.HttpContext.Request.Headers.Cookie = LoginController.RememberedLfdsCookie + "=Demo%7CAMIR";
+
+        var redirect = Assert.IsType<RedirectToActionResult>(await ctrl.SignOut(CancellationToken.None));
+
+        Assert.Equal(nameof(LoginController.Password), redirect.ActionName);
+        Assert.False(auth.InvalidateCurrentSessionCalled);
+        Assert.Equal("AMIR@LFDS", ctrl.HttpContext.Session.GetString(LoginController.SessionKeyKeptUser));
+        Assert.Equal("Demo", ctrl.HttpContext.Session.GetString(LoginController.SessionKeyKeptRepository));
+        Assert.Null(ctrl.HttpContext.Session.GetString("AuthenticatedRepositoryId"));
+    }
+
+    [Theory]
+    [InlineData("Demo%7Comer")]  // another account is remembered
+    [InlineData("isb%7CAMIR")]   // the same account in another repository
+    [InlineData(null)]           // nothing is remembered
+    public async Task SignOut_AnyOtherAccount_EndsTheSessionAsBefore(string? cookie)
+    {
+        var (ctrl, auth) = PasswordPage();
+        SignedInWithPassword(ctrl);
+        if (cookie is not null)
+            ctrl.HttpContext.Request.Headers.Cookie = LoginController.RememberedLfdsCookie + "=" + cookie;
+
+        await ctrl.SignOut(CancellationToken.None);
+
+        Assert.True(auth.InvalidateCurrentSessionCalled);
+        Assert.Null(ctrl.HttpContext.Session.GetString(LoginController.SessionKeyKeptUser));
+    }
+
+    private static (LoginController ctrl, SpyAuthService auth) KeptSession(bool tokenStillThere)
+    {
+        var (ctrl, auth) = PasswordPage();
+        auth.HasCachedToken = tokenStillThere;
+        ctrl.HttpContext.Request.Headers.Cookie = LoginController.RememberedLfdsCookie + "=Demo%7CAMIR";
+        ctrl.HttpContext.Session.SetString(LoginController.SessionKeyKeptUser, "AMIR@LFDS");
+        ctrl.HttpContext.Session.SetString(LoginController.SessionKeyKeptRepository, "Demo");
+        return (ctrl, auth);
+    }
+
+    [Fact]
+    public async Task WelcomeBack_Get_WhileTheSessionIsOpen_NeedsNoPassword()
+    {
+        var (ctrl, auth) = KeptSession(tokenStillThere: true);
+        var model = Assert.IsType<LoginViewModel>(Assert.IsType<ViewResult>(await ctrl.Password()).Model);
+
+        Assert.True(model.CanResume);
+        Assert.Equal("AMIR", model.RememberedName);
+        Assert.Null(model.ErrorMessage);
+        Assert.Equal("Demo", auth.LastCachedTokenRepository);
+    }
+
+    [Fact]
+    public async Task WelcomeBack_Get_WhenTheSessionTimeIsUp_SaysSoAndAsksForThePassword()
+    {
+        var (ctrl, auth) = KeptSession(tokenStillThere: false);
+        var model = Assert.IsType<LoginViewModel>(Assert.IsType<ViewResult>(await ctrl.Password()).Model);
+
+        Assert.False(model.CanResume);
+        Assert.Equal("AMIR", model.RememberedName);
+        Assert.StartsWith("انتهت الجلسة", model.ErrorMessage);
+        Assert.True(auth.InvalidateCurrentSessionCalled);
+        Assert.Null(ctrl.HttpContext.Session.GetString(LoginController.SessionKeyKeptUser));
+    }
+
+    [Fact]
+    public async Task Resume_WhileTheSessionIsOpen_SignsBackInWithoutAPassword()
+    {
+        var (ctrl, auth) = KeptSession(tokenStillThere: true);
+        var result = await ctrl.Resume(returnUrl: "/DynamicDashboard", CancellationToken.None);
+
+        Assert.Equal("/DynamicDashboard", Assert.IsType<LocalRedirectResult>(result).Url);
+        Assert.Equal(0, auth.TryAuthenticateCallCount);
+        Assert.Equal("Demo", ctrl.HttpContext.Session.GetString("AuthenticatedRepositoryId"));
+        Assert.Null(ctrl.HttpContext.Session.GetString(LoginController.SessionKeyKeptUser));
+    }
+
+    [Fact]
+    public async Task Resume_AfterTheSessionEnded_GoesBackToThePasswordCard()
+    {
+        var (ctrl, _) = KeptSession(tokenStillThere: false);
+        var redirect = Assert.IsType<RedirectToActionResult>(await ctrl.Resume(null, CancellationToken.None));
+
+        Assert.Equal(nameof(LoginController.Password), redirect.ActionName);
+        Assert.Equal("true", redirect.RouteValues?["sessionExpired"]);
+        Assert.Null(ctrl.HttpContext.Session.GetString("AuthenticatedRepositoryId"));
+    }
+
+    [Fact]
+    public async Task Resume_ForAnotherRememberedAccount_IsRefused()
+    {
+        // The kept session is AMIR's; a browser now remembering omer cannot use it.
+        var (ctrl, _) = KeptSession(tokenStillThere: true);
+        ctrl.HttpContext.Request.Headers.Cookie = LoginController.RememberedLfdsCookie + "=Demo%7Comer";
+        Assert.IsType<RedirectToActionResult>(await ctrl.Resume(null, CancellationToken.None));
+        Assert.Null(ctrl.HttpContext.Session.GetString("AuthenticatedRepositoryId"));
+    }
+
+    [Fact]
+    public async Task WelcomeBack_AnotherAccount_EndsTheKeptSession()
+    {
+        var (ctrl, auth) = KeptSession(tokenStillThere: true);
+        await ctrl.Password(other: true);
+        Assert.True(auth.InvalidateCurrentSessionCalled);
+        Assert.Null(ctrl.HttpContext.Session.GetString(LoginController.SessionKeyKeptUser));
+    }
+
     [Fact]
     public async Task WelcomeBack_Get_AfterTheSessionEnded_SaysSoOnTheCard()
     {

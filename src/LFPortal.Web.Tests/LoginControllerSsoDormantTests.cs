@@ -1076,6 +1076,15 @@ public sealed partial class LoginControllerSsoDormantTests
         public bool InvalidateCurrentSessionCalled { get; private set; }
         public Exception? ExchangeException { get; set; }
         public string? LastExchangeRedirectUri { get; private set; }
+        /// <summary>Whether a cached token is still there (the kept session has not ended).</summary>
+        public bool HasCachedToken { get; set; }
+        public string? LastCachedTokenRepository { get; private set; }
+
+        public Task<bool> HasCachedTokenAsync(RepositoryDescriptor r)
+        {
+            LastCachedTokenRepository = r.RepositoryId;
+            return Task.FromResult(HasCachedToken);
+        }
 
         public Task<bool> TryAuthenticateAsync(
             RepositoryDescriptor r, string u, string p, CancellationToken ct = default)

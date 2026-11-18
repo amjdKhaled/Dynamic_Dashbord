@@ -133,7 +133,8 @@ public sealed class LoginController : Controller
     /// It never redirects to LFDS by itself. The repository is a list (the configured one first);
     /// the account type is a list (repository, Windows) and a small «الدخول بحساب LFDS» check box.
     /// A browser that signed in here with LFDS remembers that account: the page then shows
-    /// «مرحبًا بعودتك» with its name, and «تسجيل الدخول» signs in through LFDS SSO.
+    /// «مرحبًا بعودتك» with its name and only a password field, and signs in as that account
+    /// with its password, whatever LFDS session the browser has open.
     /// <c>other=true</c> («الدخول بحساب آخر») forgets it and shows the form.
     /// </summary>
     [HttpGet("/Login/Password")]
@@ -165,8 +166,6 @@ public sealed class LoginController : Controller
             ReturnUrl            = local,
             RememberedName       = remembered?.Name,
             RememberedRepository = remembered?.Repository,
-            RememberedReturnUrl  = remembered is null ? null
-                : local ?? (IsDynamicDashboardIisInstance() ? "/DynamicDashboard" : "/Dashboard"),
         });
     }
 
@@ -214,6 +213,9 @@ public sealed class LoginController : Controller
             IsRepositoryPasswordMode = opts.AuthenticationMode ==
                 LaserficheAuthenticationMode.RepositoryPassword,
             ReturnUrl = input.ReturnUrl,
+            // A failed try from the «مرحبًا بعودتك» card comes back to the card.
+            RememberedName       = passwordPage && input.Remembered ? input.Username : null,
+            RememberedRepository = passwordPage && input.Remembered ? repoId : null,
         };
 
         if (!ModelState.IsValid)
@@ -824,28 +826,15 @@ public sealed class LoginController : Controller
         // A plain browser (not a Web Client launch) that remembers an LFDS account came from the
         // «مرحبًا بعودتك» card: it keeps the password page, a sign-out button, and the account,
         // now named as LFDS signed it in. Otherwise this browser goes back to SSO by default.
-        var remembered = string.IsNullOrEmpty(
-                HttpContext.Session.GetString(RepositorySessionMiddleware.SessionKeySource))
-            ? ReadRememberedLfds() : null;
-        var rememberedName = remembered is null ? null
-            : PortalAccountName.FromSignIn(HttpContext.Session.GetString(SessionKeyAuthenticatedUser)) ?? remembered.Name;
-
         _logger.LogInformation("[SSO] Calling SignInAsync for repository {Repository}.", repo.RepositoryId);
         await EstablishDashboardIdentityAsync(
             identityName: HttpContext.Session.GetString(SessionKeyAuthenticatedUser),
             repositoryId: repo.RepositoryId,
-            authenticationMethod: DashboardAuthenticationDefaults.LfdsAuthenticationMethod,
-            rememberedLfdsName: rememberedName);
+            authenticationMethod: DashboardAuthenticationDefaults.LfdsAuthenticationMethod);
         _oAuthTransactionCookie.Delete(HttpContext);
-        if (rememberedName is not null)
-        {
-            RememberPasswordPage();
-            RememberLfds(repo.RepositoryId, rememberedName);
-        }
-        else
-        {
-            ForgetPasswordPage();
-        }
+        // Signed in through LFDS: this browser goes back to SSO by default. A remembered
+        // password-page account stays remembered for the «مرحبًا بعودتك» card.
+        ForgetPasswordPage();
 
         _logger.LogInformation(
             "[SSO] Callback authenticated user {Username} via LFDS for repository {Repo}.",
@@ -965,8 +954,7 @@ public sealed class LoginController : Controller
     private Task EstablishDashboardIdentityAsync(
         string? identityName,
         string repositoryId,
-        string authenticationMethod,
-        string? rememberedLfdsName = null)
+        string authenticationMethod)
     {
         HttpContext.Session.Remove("InteractiveSessionExpired");
         var claims = new List<Claim>
@@ -974,8 +962,6 @@ public sealed class LoginController : Controller
             new Claim(DashboardAuthenticationDefaults.RepositoryClaimType, repositoryId),
             new Claim(ClaimTypes.AuthenticationMethod, authenticationMethod),
         };
-        if (!string.IsNullOrWhiteSpace(rememberedLfdsName))
-            claims.Add(new Claim(DashboardAuthenticationDefaults.RememberedLfdsClaimType, rememberedLfdsName));
 
         // The password flow knows the submitted username. The LFDS token response
         // currently does not expose a verified username claim, so do not invent one.
@@ -1393,9 +1379,6 @@ public sealed class LoginViewModel
     public string? RememberedName { get; init; }
 
     public string? RememberedRepository { get; init; }
-
-    /// <summary>Where the card's LFDS sign-in returns to.</summary>
-    public string? RememberedReturnUrl { get; init; }
 }
 
 /// <summary>Binds the login form POST payload.</summary>
@@ -1423,6 +1406,9 @@ public sealed class LoginInputModel
 
     /// <summary>The «الدخول بحساب LFDS» check box: an LFDS account, whatever the list says.</summary>
     public bool UseLfds { get; set; }
+
+    /// <summary>Posted by the «مرحبًا بعودتك» card (the remembered account and its password only).</summary>
+    public bool Remembered { get; set; }
 }
 
 /// <summary>Explicit account namespace; existing forms default to repository users.</summary>

@@ -227,7 +227,7 @@
 
         @if (Model.RememberedName is not null)
         {
-            @* The remembered LFDS account: one button that signs in through LFDS SSO. *@
+            @* The remembered LFDS account: its password only, signed in as that account. *@
             <div class="login-body back">
                 @if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
                 {
@@ -237,14 +237,26 @@
                     </div>
                 }
                 <h2>مرحبًا بعودتك</h2>
-                <p class="back__sub">اضغط «تسجيل الدخول» للمتابعة.</p>
+                <p class="back__sub">اكتب كلمة المرور للمتابعة.</p>
                 <div class="back__avatar" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="8" r="4.2" /><path d="M3.5 21a8.5 8.5 0 0 1 17 0z" /></svg>
                 </div>
                 <div class="back__name"><bdi>@Model.RememberedName</bdi></div>
                 <div class="back__tag">حساب LFDS · <bdi>@Model.RememberedRepository</bdi></div>
-                <a id="signin-button" class="btn-signin"
-                   href="@Url.Action("StartSso", "Login", new { repository = Model.RememberedRepository, returnUrl = Model.RememberedReturnUrl })">تسجيل الدخول</a>
+                <form id="login-form" method="post" asp-controller="Login" asp-action="Index" novalidate>
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" name="ReturnUrl" value="@Model.ReturnUrl" />
+                    <input type="hidden" name="PasswordPage" value="true" />
+                    <input type="hidden" name="Remembered" value="true" />
+                    <input type="hidden" name="UseLfds" value="true" />
+                    <input type="hidden" name="Repository" value="@Model.RememberedRepository" />
+                    <input type="hidden" name="Username" value="@Model.RememberedName" />
+                    <div class="field" style="text-align:right">
+                        <label for="Password">كلمة المرور</label>
+                        <input type="password" id="Password" name="Password" autocomplete="current-password" autofocus />
+                    </div>
+                    <button id="signin-button" type="submit" class="btn-signin">تسجيل الدخول</button>
+                </form>
                 <a class="back__other" href="@Url.Action("Password", "Login", new { other = true, returnUrl = Model.ReturnUrl })">الدخول بحساب آخر</a>
             </div>
         }

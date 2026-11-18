@@ -14,4 +14,10 @@ public static class DashboardAuthenticationDefaults
 
     /// <summary>Claim value used for identities established by the password flow.</summary>
     public const string PasswordAuthenticationMethod = "RepositoryPassword";
+
+    /// <summary>
+    /// Claim on an LFDS sign-in started from the «مرحبًا بعودتك» card of <c>/Login/Password</c>
+    /// (a browser that remembers an LFDS account). Its value is that account's name.
+    /// </summary>
+    public const string RememberedLfdsClaimType = "dd:remembered-lfds";
 }

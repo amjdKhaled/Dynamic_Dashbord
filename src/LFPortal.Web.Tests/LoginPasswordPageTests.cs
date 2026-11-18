@@ -44,7 +44,7 @@ public sealed partial class LoginControllerSsoDormantTests
     };
 
     [Fact]
-    public async Task PasswordPage_Get_OffersTheRepositoriesWithTheConfiguredOneAndLfdsChosen()
+    public async Task PasswordPage_Get_OffersTheRepositoriesWithTheConfiguredOneAndLfdsUnticked()
     {
         var (ctrl, _) = PasswordPage();
         var result = await ctrl.Password();
@@ -56,8 +56,119 @@ public sealed partial class LoginControllerSsoDormantTests
         Assert.True(model.AllowRepositoryInput);
         Assert.Equal(["Demo", "isb"], model.Repositories);
         Assert.Equal("Demo", model.SubmittedRepository);
-        Assert.Equal(LoginAccountType.DirectoryServer, model.SelectedAccountType);
+        Assert.Equal(LoginAccountType.Repository, model.SelectedAccountType);
+        Assert.Null(model.RememberedName);
         Assert.False(model.SsoFailed);
+    }
+
+    // ── «الدخول بحساب LFDS» and «مرحبًا بعودتك» ──────────────────────────────
+
+    private static LoginInputModel LfdsBox(string repository, string username = "amir") => new()
+    {
+        PasswordPage = true,
+        Repository = repository,
+        Username = username,
+        Password = "secret",
+        AccountType = LoginAccountType.Repository, // the hidden list still posts its value
+        UseLfds = true,
+    };
+
+    [Fact]
+    public async Task PasswordPage_Post_TheLfdsBox_SignsInAsLfdsAndRemembersTheAccount()
+    {
+        var (ctrl, auth) = PasswordPage();
+        Assert.IsType<RedirectToActionResult>(await ctrl.Index(LfdsBox("Demo", "Eyas_Arqam"), CancellationToken.None));
+
+        Assert.Equal("Eyas_Arqam@LFDS", auth.LastLoginUsername);
+        var cookies = ctrl.Response.Headers.SetCookie.ToString();
+        Assert.Contains(LoginController.RememberedLfdsCookie + "=Demo%7CEyas_Arqam", cookies);
+        Assert.Contains(LoginController.PasswordPageCookie + "=password", cookies);
+    }
+
+    [Fact]
+    public async Task PasswordPage_Post_ARepositoryAccount_ForgetsTheRememberedAccount()
+    {
+        var (ctrl, auth) = PasswordPage();
+        ctrl.HttpContext.Request.Headers.Cookie = LoginController.RememberedLfdsCookie + "=Demo|amir";
+        var form = PasswordForm("Demo", "ADMIN");
+        form.AccountType = LoginAccountType.Repository;
+        Assert.IsType<RedirectToActionResult>(await ctrl.Index(form, CancellationToken.None));
+
+        Assert.Equal("ADMIN", auth.LastLoginUsername);
+        Assert.Contains(LoginController.RememberedLfdsCookie + "=;", ctrl.Response.Headers.SetCookie.ToString());
+    }
+
+    [Fact]
+    public async Task PasswordPage_Post_TheLfdsBoxWithAWrongPassword_RemembersNothingAndStaysTicked()
+    {
+        var (ctrl, auth) = PasswordPage();
+        auth.TryAuthenticateResult = false;
+        var model = Assert.IsType<LoginViewModel>(Assert.IsType<ViewResult>(
+            await ctrl.Index(LfdsBox("Demo"), CancellationToken.None)).Model);
+
+        Assert.Equal(LoginAccountType.DirectoryServer, model.SelectedAccountType);
+        Assert.DoesNotContain(LoginController.RememberedLfdsCookie, ctrl.Response.Headers.SetCookie.ToString());
+    }
+
+    [Fact]
+    public async Task PasswordPage_Get_ARememberedAccount_ShowsWelcomeBack()
+    {
+        var (ctrl, _) = PasswordPage();
+        ctrl.HttpContext.Request.Headers.Cookie = LoginController.RememberedLfdsCookie + "=Demo%7CEyas_Arqam";
+        var model = Assert.IsType<LoginViewModel>(Assert.IsType<ViewResult>(await ctrl.Password()).Model);
+
+        Assert.Equal("Eyas_Arqam", model.RememberedName);
+        Assert.Equal("Demo", model.RememberedRepository);
+        Assert.Equal("/Dashboard", model.RememberedReturnUrl);
+    }
+
+    [Fact]
+    public async Task PasswordPage_Get_AnotherAccount_ForgetsTheRememberedOneAndShowsTheForm()
+    {
+        var (ctrl, _) = PasswordPage();
+        ctrl.HttpContext.Request.Headers.Cookie = LoginController.RememberedLfdsCookie + "=Demo%7Camir";
+        var model = Assert.IsType<LoginViewModel>(Assert.IsType<ViewResult>(await ctrl.Password(other: true)).Model);
+
+        Assert.Null(model.RememberedName);
+        Assert.Contains(LoginController.RememberedLfdsCookie + "=;", ctrl.Response.Headers.SetCookie.ToString());
+    }
+
+    [Theory]
+    [InlineData("garbage")]
+    [InlineData("Demo%7C")]
+    [InlineData("%7Camir")]
+    [InlineData("a%7Cb%7Cc")]
+    public async Task PasswordPage_Get_ABrokenRememberedCookie_ShowsTheForm(string cookie)
+    {
+        var (ctrl, _) = PasswordPage();
+        ctrl.HttpContext.Request.Headers.Cookie = LoginController.RememberedLfdsCookie + "=" + cookie;
+        var model = Assert.IsType<LoginViewModel>(Assert.IsType<ViewResult>(await ctrl.Password()).Model);
+        Assert.Null(model.RememberedName);
+    }
+
+    [Fact]
+    public async Task PasswordPage_Get_WithoutSso_IgnoresTheRememberedAccount()
+    {
+        var (ctrl, _, _) = Build(signInRepositories: new FixedRepositories("Demo"));
+        ctrl.HttpContext.Request.Headers.Cookie = LoginController.RememberedLfdsCookie + "=Demo%7Camir";
+        var model = Assert.IsType<LoginViewModel>(Assert.IsType<ViewResult>(await ctrl.Password()).Model);
+        Assert.Null(model.RememberedName);
+    }
+
+    [Fact]
+    public async Task Sso_Callback_FromTheWelcomeBackCard_KeepsThePasswordPageAndGetsASignOutButton()
+    {
+        var (ctrl, _, _) = Build(SsoOptions(), directBrowser: true);
+        await ctrl.StartSso(returnUrl: "/DynamicDashboard", cancellationToken: default, repository: "TestRepo");
+        var state = ctrl.HttpContext.Session.GetString("OAuth_PendingState");
+        ctrl.HttpContext.Request.Headers.Cookie =
+            LoginController.PasswordPageCookie + "=password; " + LoginController.RememberedLfdsCookie + "=TestRepo%7Camir";
+
+        await ctrl.Callback(code: "valid-code", state: state, cancellationToken: default);
+
+        var cookies = ctrl.Response.Headers.SetCookie.ToString();
+        Assert.Contains(LoginController.PasswordPageCookie + "=password", cookies);
+        Assert.Contains(LoginController.RememberedLfdsCookie + "=TestRepo%7C", cookies);
     }
 
     [Fact]
@@ -232,6 +343,15 @@ public sealed partial class LoginControllerSsoDormantTests
         Assert.True(SignOutButton.Shows(password));
         Assert.Equal("omer", SignOutButton.Name(password));
         Assert.False(SignOutButton.Shows(SignedIn(DashboardAuthenticationDefaults.LfdsAuthenticationMethod)));
+
+        // An LFDS sign-in from the «مرحبًا بعودتك» card gets one too, named by the card.
+        var remembered = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.AuthenticationMethod, DashboardAuthenticationDefaults.LfdsAuthenticationMethod),
+            new Claim(DashboardAuthenticationDefaults.RememberedLfdsClaimType, "Eyas_Arqam"),
+        ], DashboardAuthenticationDefaults.Scheme));
+        Assert.True(SignOutButton.Shows(remembered));
+        Assert.Equal("Eyas_Arqam", SignOutButton.Name(remembered));
         Assert.False(SignOutButton.Shows(new ClaimsPrincipal(new ClaimsIdentity())));
         Assert.False(SignOutButton.Shows(null));
     }

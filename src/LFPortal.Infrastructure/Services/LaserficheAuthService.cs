@@ -337,6 +337,12 @@ internal sealed class LaserficheAuthService : ILaserficheAuthService
     }
 
     /// <inheritdoc />
+    public Task<bool> HasCachedTokenAsync(RepositoryDescriptor repository) =>
+        Task.FromResult(CurrentScope() != "app" &&
+                        _cache.TryGetValue(CacheKeyFor(repository), out string? token) &&
+                        !string.IsNullOrEmpty(token));
+
+    /// <inheritdoc />
     public Task InvalidateTokenAsync(RepositoryDescriptor repository)
     {
         var cacheKey = CacheKeyFor(repository);

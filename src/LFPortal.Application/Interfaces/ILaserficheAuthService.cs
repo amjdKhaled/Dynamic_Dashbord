@@ -48,6 +48,12 @@ public interface ILaserficheAuthService
     Task InvalidateCurrentSessionTokensAsync();
 
     /// <summary>
+    /// True while the current HTTP session still holds a cached (unexpired) token for the
+    /// repository. Never asks Laserfiche and never signs in.
+    /// </summary>
+    Task<bool> HasCachedTokenAsync(RepositoryDescriptor repository) => Task.FromResult(false);
+
+    /// <summary>
     /// Attempts to authenticate against the specified repository using the supplied
     /// credentials without consulting <see cref="ICredentialProvider"/>.
     /// </summary>

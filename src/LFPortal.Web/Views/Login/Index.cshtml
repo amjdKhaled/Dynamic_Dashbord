@@ -193,6 +193,26 @@
         .btn-signin:hover  { background: #2563eb; }
         .btn-signin:active { opacity: .9; }
         .btn-signin:disabled { opacity: .65; cursor: wait; }
+        a.btn-signin { display: block; text-align: center; text-decoration: none; }
+
+        /* ── «الدخول بحساب LFDS»: a small check box under the fields ── */
+        .mini-check { display: flex; align-items: center; gap: 7px; width: max-content; margin: -4px 0 14px;
+                      font-size: .8125rem; color: var(--lfp-muted); cursor: pointer; user-select: none; }
+        .mini-check input { width: 15px; height: 15px; margin: 0; cursor: pointer;
+                            accent-color: var(--isb-deep-sea, var(--lfp-navy)); }
+        [hidden] { display: none !important; }
+
+        /* ── «مرحبًا بعودتك»: the remembered LFDS account ── */
+        .back { text-align: center; }
+        .back h2 { font-size: 1.15rem; color: var(--lfp-text); margin-bottom: 4px; }
+        .back__sub { font-size: .85rem; color: var(--lfp-muted); margin-bottom: 20px; }
+        .back__avatar { width: 84px; height: 84px; border-radius: 50%; margin: 0 auto 10px; display: grid; place-items: center;
+                        background: var(--isb-field, #f0f5f8); border: 3px solid #fff; box-shadow: 0 2px 10px rgba(11,57,84,.18);
+                        color: var(--isb-deep-sea, var(--lfp-navy)); }
+        .back__avatar svg { width: 48px; height: 48px; }
+        .back__name { font-weight: 700; color: var(--lfp-text); }
+        .back__tag { font-size: .75rem; color: var(--lfp-muted); margin-bottom: 20px; }
+        .back__other { display: inline-block; margin-top: 14px; font-size: .8125rem; color: var(--lfp-muted); }
     </style>
     <link rel="stylesheet" href="~/frontend/brand-tokens.css" asp-append-version="true" />
     <link rel="stylesheet" href="~/css/isb-theme.css" asp-append-version="true" />
@@ -205,6 +225,55 @@
             <div class="login-header__subtitle">تسجيل الدخول إلى Laserfiche</div>
         </div>
 
+        @if (Model.RememberedName is not null)
+        {
+            @* The remembered LFDS account: its password only, signed in as that account. *@
+            <div class="login-body back">
+                @if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
+                {
+                    <div class="login-error" role="alert" style="text-align:right">
+                        <span class="login-error__icon">&#9888;&#65039;</span>
+                        <span>@Model.ErrorMessage</span>
+                    </div>
+                }
+                <h2>مرحبًا بعودتك</h2>
+                <p class="back__sub">@(Model.CanResume ? "اضغط «تسجيل الدخول» للمتابعة." : "اكتب كلمة المرور للمتابعة.")</p>
+                <div class="back__avatar" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="8" r="4.2" /><path d="M3.5 21a8.5 8.5 0 0 1 17 0z" /></svg>
+                </div>
+                <div class="back__name"><bdi>@Model.RememberedName</bdi></div>
+                <div class="back__tag">حساب LFDS · <bdi>@Model.RememberedRepository</bdi></div>
+                @if (Model.CanResume)
+                {
+                    @* The account's Laserfiche session is still open: back in without the password. *@
+                    <form id="login-form" method="post" action="/Login/Resume" novalidate>
+                        @Html.AntiForgeryToken()
+                        <input type="hidden" name="returnUrl" value="@Model.ReturnUrl" />
+                        <button id="signin-button" type="submit" class="btn-signin">تسجيل الدخول</button>
+                    </form>
+                }
+                else
+                {
+                <form id="login-form" method="post" asp-controller="Login" asp-action="Index" novalidate>
+                    @Html.AntiForgeryToken()
+                    <input type="hidden" name="ReturnUrl" value="@Model.ReturnUrl" />
+                    <input type="hidden" name="PasswordPage" value="true" />
+                    <input type="hidden" name="Remembered" value="true" />
+                    <input type="hidden" name="UseLfds" value="true" />
+                    <input type="hidden" name="Repository" value="@Model.RememberedRepository" />
+                    <input type="hidden" name="Username" value="@Model.RememberedName" />
+                    <div class="field" style="text-align:right">
+                        <label for="Password">كلمة المرور</label>
+                        <input type="password" id="Password" name="Password" autocomplete="current-password" autofocus />
+                    </div>
+                    <button id="signin-button" type="submit" class="btn-signin">تسجيل الدخول</button>
+                </form>
+                }
+                <a class="back__other" href="@Url.Action("Password", "Login", new { other = true, returnUrl = Model.ReturnUrl })">الدخول بحساب آخر</a>
+            </div>
+        }
+        else
+        {
         <div class="login-body">
 
             @if (Model.IsRepositoryPasswordMode || Model.PasswordPage)
@@ -272,12 +341,12 @@
                     </div>
                 }
 
-                @* LFDS first: it is the usual account. The hint and the example follow the choice. *@
-                <div class="field">
+                @* LFDS is the «الدخول بحساب LFDS» check box below; while it is ticked this list is hidden.
+                   The hint and the example follow the choice. *@
+                @{ var useLfds = Model.SelectedAccountType == LoginAccountType.DirectoryServer; }
+                <div class="field" id="account-type-field" hidden="@useLfds">
                     <label for="AccountType">نوع الحساب</label>
                     <select id="AccountType" name="AccountType">
-                        <option value="DirectoryServer" data-hint="اكتب اسم الحساب فقط، مثل amir." data-example="مثل amir"
-                                selected="@(Model.SelectedAccountType == LoginAccountType.DirectoryServer)">Laserfiche Directory Server (LFDS)</option>
                         <option value="Repository" data-hint="اسم حساب المستودع، مثل ADMIN." data-example="مثل ADMIN"
                                 selected="@(Model.SelectedAccountType == LoginAccountType.Repository)">حساب المستودع</option>
                         <option value="Windows" data-hint="اكتب DOMAIN\username أو username@@domain." data-example="DOMAIN\username"
@@ -294,6 +363,7 @@
                            autocomplete="username"
                            value="@Model.SubmittedUsername"
                            required />
+                    <div class="field-hint" id="lfds-hint" hidden="@(!useLfds)">اكتب اسم حساب LFDS فقط، مثل amir.</div>
                     @if (ViewData.ModelState["Username"]?.Errors.Count > 0)
                     {
                         <div class="field-error">
@@ -313,35 +383,54 @@
                         No client-side required validation is added here. *@
                 </div>
 
+                <label class="mini-check">
+                    <input type="checkbox" id="UseLfds" name="UseLfds" value="true" checked="@useLfds" />
+                    الدخول بحساب LFDS
+                </label>
+
                 <button id="signin-button" type="submit" class="btn-signin">تسجيل الدخول</button>
             </form>
 
         </div>
+        }
     </div>
     <script>
-        // The hint under «نوع الحساب» and the username example follow the chosen account type.
+        // «الدخول بحساب LFDS» hides «نوع الحساب»; otherwise its hint and the username example
+        // follow the chosen account type.
         (function () {
             const type = document.getElementById('AccountType');
+            if (!type) return;
+            const field = document.getElementById('account-type-field');
+            const lfds = document.getElementById('UseLfds');
+            const lfdsHint = document.getElementById('lfds-hint');
             const hint = document.getElementById('account-hint');
             const username = document.getElementById('Username');
             function show() {
+                const on = lfds.checked;
                 const option = type.options[type.selectedIndex];
+                field.hidden = on;
+                lfdsHint.hidden = !on;
                 hint.textContent = option ? option.getAttribute('data-hint') : '';
-                username.placeholder = option ? option.getAttribute('data-example') : '';
+                username.placeholder = on ? 'مثل amir' : (option ? option.getAttribute('data-example') : '');
             }
             type.addEventListener('change', show);
+            lfds.addEventListener('change', show);
             show();
         })();
 
         // Block double-clicks and Enter-key repeats from creating parallel token
         // requests. Browser validation remains server-owned because empty passwords
         // are valid for some Laserfiche accounts.
-        document.getElementById('login-form').addEventListener('submit', function () {
-            const button = document.getElementById('signin-button');
-            if (button.disabled) return false;
-            button.disabled = true;
-            button.textContent = 'جارٍ تسجيل الدخول…';
-        });
+        (function () {
+            const form = document.getElementById('login-form');
+            if (!form) return;
+            form.addEventListener('submit', function () {
+                const button = document.getElementById('signin-button');
+                if (button.disabled) return false;
+                button.disabled = true;
+                button.textContent = 'جارٍ تسجيل الدخول…';
+            });
+        })();
     </script>
 </body>
 </html>
